@@ -15,7 +15,9 @@ import android.bluetooth.le.ScanFilter;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
@@ -24,7 +26,8 @@ import android.os.ParcelUuid;
 import android.text.InputType;
 import android.view.View;
 import android.widget.Button;
-import android.widget.CheckBox;
+import android.widget.ProgressBar;
+import android.widget.Switch;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -87,14 +90,17 @@ TextView satelliteView; // 受信状態・衛星情報
 TextView logView; // 受信ログ（デコード済み）
 TextView rawView; // Rawパケット（Debug時のみ表示）
 LinearLayout rawSection;
-CheckBox enableCheck; // L1S受信 有効/無効
-CheckBox usbCheck; // USB給電中は常時受信
-CheckBox debugCheck; // Debug有効
+Switch enableCheck; // L1S受信 有効/無効
+Switch usbCheck; // USB給電中は常時受信
+Switch debugCheck; // Debug有効
 EditText minutesIn; // L1S監視間隔: 1回の受信時間（分）
 EditText intervalIn; // GPS監視間隔（秒）
 EditText channelIn; // 投稿先チャネル番号
 EditText channelNameIn; // 新規チャネル名
 Button activeButton; // 能動的受信（1分枠）
+TextView activeRemainView;
+ProgressBar activeProgress;
+boolean darkMode;
 
 // ---- BLE / ノード状態 ----
 BluetoothAdapter adapter;
@@ -133,130 +139,285 @@ Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_FINE_LOCATION}
 ensureBluetoothOn();
 }
 
-// ================= UI構築 =================
+// ================= UI構築（タイル／カードレイアウト） =================
+int cBg, cCard, cText, cSub, cAccent, cBorder, cChip;
+void initColors() {
+darkMode = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+== Configuration.UI_MODE_NIGHT_YES;
+if (darkMode) {
+cBg = Color.rgb(0x10,0x14,0x18); cCard = Color.rgb(0x1a,0x21,0x29);
+cText = Color.rgb(0xe8,0xec,0xf1); cSub = Color.rgb(0x9a,0xa7,0xb5);
+cAccent = Color.rgb(0x4c,0xc3,0x8a); cBorder = Color.rgb(0x2c,0x36,0x42);
+cChip = Color.rgb(0x24,0x33,0x2b);
+} else {
+cBg = Color.rgb(0xf2,0xf4,0xf7); cCard = Color.WHITE;
+cText = Color.rgb(0x17,0x1d,0x24); cSub = Color.rgb(0x5c,0x6a,0x78);
+cAccent = Color.rgb(0x0e,0x7a,0x45); cBorder = Color.rgb(0xdd,0xe3,0xea);
+cChip = Color.rgb(0xe3,0xf2,0xe9);
+}
+}
+GradientDrawable rounded(int fill, int stroke, float radius) {
+GradientDrawable g = new GradientDrawable();
+g.setColor(fill); g.setCornerRadius(dp((int) radius));
+if (stroke != 0) g.setStroke(dp(1), stroke);
+return g;
+}
+/** タイル（カード）を1枚作って返す。中身は返り値のLinearLayoutへ追加する。 */
+LinearLayout tile(LinearLayout root, String icon, String title, String subtitle) {
+LinearLayout card = new LinearLayout(this);
+card.setOrientation(LinearLayout.VERTICAL);
+card.setBackground(rounded(cCard, cBorder, 18));
+card.setElevation(dp(2));
+int pad = dp(18);
+card.setPadding(pad, pad, pad, pad);
+LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+lp.setMargins(dp(14), dp(7), dp(14), dp(7));
+card.setLayoutParams(lp);
+TextView t = new TextView(this);
+t.setText(icon + "  " + title);
+t.setTextSize(17); t.setTypeface(Typeface.DEFAULT_BOLD); t.setTextColor(cText);
+card.addView(t);
+if (subtitle != null) {
+TextView st = new TextView(this);
+st.setText(subtitle); st.setTextSize(12.5f); st.setTextColor(cSub);
+st.setPadding(0, dp(3), 0, dp(8));
+card.addView(st);
+}
+root.addView(card);
+return card;
+}
 void buildUi() {
+initColors();
 ScrollView scroll = new ScrollView(this);
+scroll.setBackgroundColor(cBg);
+scroll.setFillViewport(true);
 LinearLayout root = new LinearLayout(this);
 root.setOrientation(LinearLayout.VERTICAL);
-int pad = dp(16);
-root.setPadding(pad, pad, pad, pad);
+root.setPadding(0, dp(8), 0, dp(24));
 scroll.addView(root);
 
-title(root, "T1000-E L1S設定");
-note(root, "みちびきL1S災危通報（MT43/MT44）の設定と受信確認を行う専用アプリです。"
-+ "通常のMeshtastic利用は公式アプリで行い、本アプリはL1S設定・受信状態の確認に使ってください。");
+// ヘッダー
+LinearLayout header = new LinearLayout(this);
+header.setOrientation(LinearLayout.VERTICAL);
+header.setPadding(dp(22), dp(14), dp(22), dp(6));
+TextView appTitle = new TextView(this);
+appTitle.setText("T1000-E L1S設定");
+appTitle.setTextSize(26); appTitle.setTypeface(Typeface.DEFAULT_BOLD); appTitle.setTextColor(cText);
+header.addView(appTitle);
+TextView appSub = new TextView(this);
+appSub.setText("みちびきL1S災危通報の設定と受信確認");
+appSub.setTextSize(13); appSub.setTextColor(cSub);
+header.addView(appSub);
+root.addView(header);
 
-// --- 接続 ---
-section(root, "接続");
-statusView = text(root, "未接続");
-note(root, "BLE接続は1アプリずつです。公式アプリが接続中の場合、本アプリからは接続できません"
-+ "（強制切断はAndroidの仕様上できません）。その場合は公式アプリ側を切断してから再試行してください。");
-Button scan = button(root, "T1000-E（Meshtasticノード）をスキャン");
+// --- 接続タイル ---
+LinearLayout conn = tile(root, "◉", "接続", "T1000-E（Meshtasticノード）へBLE接続します");
+statusView = chip(conn, "未接続");
+note(conn, "BLE接続は1アプリずつです。公式アプリが接続中の場合、本アプリからは接続できません。");
+Button scan = primaryButton(conn, "ノードをスキャン");
 scan.setOnClickListener(v -> startScan());
 deviceList = new LinearLayout(this);
 deviceList.setOrientation(LinearLayout.VERTICAL);
-root.addView(deviceList);
-Button reconnect = button(root, "前回のノードへ再接続する");
+conn.addView(deviceList);
+Button reconnect = secondaryButton(conn, "前回のノードへ再接続");
 reconnect.setOnClickListener(v -> reconnectLast());
-Button disconnect = button(root, "BLE接続を切断する（スマホ側の接続状態を解放）");
-note(root, "スマホ側でBLE接続中状態が残ると、スキャンにノードが出てこず再接続できないことがあります。" + "その場合は「前回のノードへ再接続する」でアドレス指定接続を試すか、切断ボタンで接続状態を解放してください。" + "予期せず切断された場合は自動で再接続を試みます。");
+Button disconnect = secondaryButton(conn, "BLE接続を切断する");
+note(conn, "スマホ側に接続中状態が残ってスキャンに出ない場合は、再接続ボタンでアドレス指定接続を試すか、切断で接続状態を解放してください。予期せぬ切断時は自動再接続します。");
 disconnect.setOnClickListener(v -> disconnect());
 
-// --- L1S設定 ---
-section(root, "L1S設定");
-enableCheck = check(root, "みちびきL1S災危通報を受信する");
-note(root, "有効にすると、T1000-EのGNSSモジュールでQZSS（みちびき）追尾とL1S信号の受信を開始し、"
-+ "災危通報（MT43）・DCX（MT44）を下記の投稿先チャネルへ投稿します。無効にすると通常のMeshtasticノードとして動作します。");
-usbCheck = check(root, "USB給電中は常時受信する");
-note(root, "USB給電中はバッテリーを気にせず連続受信します。バッテリー駆動時は下記の受信時間・間隔で間欠受信になります。");
-label(root, "L1S監視間隔：1回の受信時間（分）");
-minutesIn = input(root, "例：5");
-note(root, "1回の受信でGNSSを起動し続ける時間です。長くするほど災危通報を取りこぼしにくくなりますが、消費電力が増えます。");
-label(root, "GPS監視間隔：GPS更新間隔（秒）");
-intervalIn = input(root, "例：300");
-note(root, "GPSを起動する周期です。常時受信になる条件は「USB給電中（上のチェックON）」または"
-+ "「1回の受信時間（分×60秒）≧ GPS更新間隔（秒）」のどちらかを満たすことです。"
-+ "例：受信時間5分・更新間隔300秒なら常時受信、受信時間1分・更新間隔600秒なら10分に1分だけ受信します。");
-label(root, "災危通報の投稿先チャネル番号（1〜7）");
-channelIn = input(root, "例：1");
-note(root, "通常の会話チャネルを汚さないよう、L1S専用のセカンダリチャネルを指定するのがおすすめです。");
-channelListView = text(root, "チャネル一覧：（接続後に表示されます）");
-label(root, "新規セカンダリチャネル名");
-channelNameIn = input(root, "例：QZSS-L1S");
-Button addCh = button(root, "チャネルを作成して投稿先にする");
+// --- L1S受信設定タイル ---
+LinearLayout recv = tile(root, "◎", "L1S受信設定", "みちびき災危通報（MT43 / MT44）の受信");
+enableCheck = switchRow(recv, "災危通報を受信する",
+"QZSS追尾とL1S受信を開始し、投稿先チャネルへ投稿します");
+usbCheck = switchRow(recv, "USB給電中は常時受信",
+"給電中は連続受信、バッテリー駆動時は間欠受信になります");
+
+// --- 監視間隔タイル ---
+LinearLayout interval = tile(root, "◔", "監視間隔", "受信時間とGPS起動周期のバランス");
+label(interval, "L1S監視間隔：1回の受信時間（分）");
+minutesIn = input(interval, "例：5");
+note(interval, "長くするほど取りこぼしにくくなりますが、消費電力が増えます。");
+label(interval, "GPS監視間隔：GPS更新間隔（秒）");
+intervalIn = input(interval, "例：300");
+note(interval, "常時受信の条件：「USB給電中」または「受信時間（分×60秒）≧ GPS更新間隔」。例）5分／300秒＝常時、1分／600秒＝10分に1分だけ受信。");
+
+// --- 投稿先チャネルタイル ---
+LinearLayout ch = tile(root, "#", "投稿先チャネル", "災危通報を投稿するセカンダリチャネル");
+label(ch, "投稿先チャネル番号（1〜7）");
+channelIn = input(ch, "例：1");
+note(ch, "通常の会話チャネルを汚さないよう、L1S専用チャネルがおすすめです。");
+channelListView = text(ch, "チャネル一覧：（接続後に表示されます）");
+label(ch, "新規セカンダリチャネル名");
+channelNameIn = input(ch, "例：QZSS-L1S");
+channelNameIn.setInputType(InputType.TYPE_CLASS_TEXT);
+Button addCh = secondaryButton(ch, "チャネルを作成して投稿先にする");
 addCh.setOnClickListener(v -> createChannel());
-Button save = button(root, "L1S設定をノードへ保存する");
+Button save = primaryButton(ch, "L1S設定をノードへ保存");
 save.setOnClickListener(v -> saveL1s(false));
 
-// --- 受信状態 ---
-section(root, "受信状態・衛星情報");
-satelliteView = text(root, "まだ受信状態を取得していません。接続後、ノードからのL1SSTAT（デバッグログ経由、約1分ごと）か、"
-+ "下の能動的受信で確認できます。");
-activeButton = button(root, "能動的受信を開始する（1分枠）");
-note(root, "ボタンを押すと、設定周期にかかわらず今すぐ1分間の受信を開始します。"
-+ "受信中は衛星PRN・MT43/MT44受信数などの状態をここに表示します。空が見える場所で試してください。");
+// --- 能動的受信タイル ---
+LinearLayout active = tile(root, "▶", "能動的受信", "今すぐ1分間だけ受信して状態を確認");
+activeButton = primaryButton(active, "能動的受信を開始（1分枠）");
+activeRemainView = text(active, "");
+activeProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+activeProgress.setMax(60); activeProgress.setProgress(0);
+activeProgress.setVisibility(View.GONE);
+active.addView(activeProgress);
+note(active, "設定周期にかかわらず即時受信します。空が見える場所で試してください。");
 activeButton.setOnClickListener(v -> startActiveReception());
 
-// --- 受信ログ ---
-section(root, "受信ログ（デコード済み）");
-note(root, "受信した災危通報・DCXは日本語に展開して表示します。"
-+ "Debug無効時は、同じ内容の繰り返し（約24秒周期の再送）は表示を省略します。");
-logView = text(root, "");
-logView.setTextIsSelectable(true);
-Button clearLog = button(root, "受信ログを消去する");
-clearLog.setOnClickListener(v -> { logBuffer.setLength(0); seenPayloads.clear(); logView.setText("");});
+// --- 衛星情報タイル ---
+LinearLayout sat = tile(root, "✦", "受信状態・衛星情報", "L1SSTAT（デバッグログ経由、約1分ごと）");
+satelliteView = text(sat, "まだ受信状態を取得していません。接続後のL1SSTATか、能動的受信で確認できます。");
+satelliteView.setLineSpacing(dp(2), 1.15f);
 
-// --- デバッグ ---
-section(root, "デバッグ");
-debugCheck = check(root, "Debugを有効にする（Rawパケット表示・重複排除の無効化）");
-note(root, "有効にすると、受信したRawパケット（生テキスト）とノードのデバッグログを表示・記録します。"
-+ "あわせてファームウェアへ通知し、重複排除を無効化します（同じ災危通報の再送も毎回投稿・表示されます）。"
-+ "設定の保存が必要です。");
+// --- 受信ログタイル ---
+LinearLayout logTile = tile(root, "☰", "受信ログ", "デコード済み災危通報（アプリ内に保持されます）");
+note(logTile, "Debug無効時は同じ内容の繰り返し表示を省略します。");
+logView = text(logTile, "");
+logView.setTextIsSelectable(true);
+logView.setLineSpacing(dp(2), 1.15f);
+LinearLayout logBtns = buttonRow(logTile);
+Button shareLog = rowButton(logBtns, "共有");
+shareLog.setOnClickListener(v -> shareText("受信ログ", logBuffer.toString()));
+Button clearLog = rowButton(logBtns, "消去");
+clearLog.setOnClickListener(v -> {
+logBuffer.setLength(0); seenPayloads.clear();
+LogStore.clear(this, LogStore.RECEPTION);
+ui(() -> logView.setText(""));
+toast("受信ログを消去しました");
+});
+
+// --- デバッグタイル ---
+LinearLayout dbg = tile(root, "⚙", "デバッグ", "Rawパケットとノードのデバッグログ（アプリ内に保持）");
+debugCheck = switchRow(dbg, "Debugを有効にする",
+"Raw表示・記録と、ファーム側の重複排除無効化（要・設定保存）");
 rawSection = new LinearLayout(this);
 rawSection.setOrientation(LinearLayout.VERTICAL);
 rawSection.setVisibility(View.GONE);
-root.addView(rawSection);
+dbg.addView(rawSection);
 rawView = text(rawSection, "");
 rawView.setTextIsSelectable(true);
 rawView.setTypeface(Typeface.MONOSPACE);
 rawView.setTextSize(11);
-Button saveRaw = button(root, "Rawログをファイルに保存する");
+LinearLayout rawBtns = buttonRow(dbg);
+Button saveRaw = rowButton(rawBtns, "保存");
 saveRaw.setOnClickListener(v -> saveRawLog());
-Button shareRaw = button(root, "Rawログを共有する");
+Button shareRaw = rowButton(rawBtns, "共有");
 shareRaw.setOnClickListener(v -> shareRawLog());
+Button clearRaw = rowButton(rawBtns, "消去");
+clearRaw.setOnClickListener(v -> {
+rawBuffer.setLength(0);
+LogStore.clear(this, LogStore.DEBUG);
+ui(() -> rawView.setText(""));
+toast("Debugログを消去しました");
+});
 debugCheck.setOnCheckedChangeListener((v, on) ->
-rawSection.setVisibility(on? View.VISIBLE: View.GONE));
+rawSection.setVisibility(on ? View.VISIBLE : View.GONE));
+
+TextView footer = new TextView(this);
+footer.setText("T1000-E L1S設定 v2.0　通常のMeshtastic利用は公式アプリで");
+footer.setTextSize(11); footer.setTextColor(cSub);
+footer.setGravity(android.view.Gravity.CENTER);
+footer.setPadding(0, dp(14), 0, 0);
+root.addView(footer);
 
 setContentView(scroll);
+loadStoredLogs();
 }
 
-int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density);}
-void title(LinearLayout r, String s) {
-TextView t = text(r, s); t.setTextSize(22); t.setTypeface(Typeface.DEFAULT_BOLD);
-}
-void section(LinearLayout r, String s) {
-TextView t = text(r, s);
-t.setTextSize(17); t.setTypeface(Typeface.DEFAULT_BOLD);
-t.setTextColor(Color.rgb(0x1a, 0x5c, 0x2e));
-LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-lp.topMargin = dp(20); lp.bottomMargin = dp(4);
+int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+TextView chip(LinearLayout r, String s) {
+TextView t = new TextView(this);
+t.setText(s); t.setTextSize(14); t.setTypeface(Typeface.DEFAULT_BOLD);
+t.setTextColor(cAccent);
+t.setBackground(rounded(cChip, 0, 20));
+t.setPadding(dp(14), dp(7), dp(14), dp(7));
+LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+lp.bottomMargin = dp(8);
 t.setLayoutParams(lp);
+r.addView(t); return t;
 }
 void label(LinearLayout r, String s) {
-TextView t = text(r, s); t.setTypeface(Typeface.DEFAULT_BOLD);
+TextView t = text(r, s); t.setTypeface(Typeface.DEFAULT_BOLD); t.setTextSize(14);
 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-lp.topMargin = dp(12);
+lp.topMargin = dp(12); lp.bottomMargin = dp(4);
 t.setLayoutParams(lp);
 }
 void note(LinearLayout r, String s) {
-TextView t = text(r, s); t.setTextSize(12); t.setTextColor(Color.DKGRAY);
+TextView t = text(r, s); t.setTextSize(12); t.setTextColor(cSub);
+t.setLineSpacing(dp(1), 1.15f);
+LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+lp.topMargin = dp(4); lp.bottomMargin = dp(6);
+t.setLayoutParams(lp);
 }
-TextView text(LinearLayout r, String s) { TextView t = new TextView(this); t.setText(s); r.addView(t); return t;}
-Button button(LinearLayout r, String s) { Button t = new Button(this); t.setText(s); r.addView(t); return t;}
-CheckBox check(LinearLayout r, String s) { CheckBox t = new CheckBox(this); t.setText(s); r.addView(t); return t;}
+TextView text(LinearLayout r, String s) {
+TextView t = new TextView(this); t.setText(s);
+t.setTextSize(14.5f); t.setTextColor(cText);
+r.addView(t); return t;
+}
+Button primaryButton(LinearLayout r, String s) {
+Button b = new Button(this); b.setText(s);
+b.setTextColor(Color.WHITE); b.setTextSize(15); b.setTypeface(Typeface.DEFAULT_BOLD);
+b.setBackground(rounded(cAccent, 0, 14));
+b.setAllCaps(false);
+LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(52));
+lp.topMargin = dp(10); lp.bottomMargin = dp(4);
+b.setLayoutParams(lp);
+r.addView(b); return b;
+}
+Button secondaryButton(LinearLayout r, String s) {
+Button b = new Button(this); b.setText(s);
+b.setTextColor(cAccent); b.setTextSize(14.5f);
+b.setBackground(rounded(cCard, cAccent, 14));
+b.setAllCaps(false);
+LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(48));
+lp.topMargin = dp(8); lp.bottomMargin = dp(2);
+b.setLayoutParams(lp);
+r.addView(b); return b;
+}
+LinearLayout buttonRow(LinearLayout r) {
+LinearLayout row = new LinearLayout(this);
+row.setOrientation(LinearLayout.HORIZONTAL);
+r.addView(row); return row;
+}
+Button rowButton(LinearLayout row, String s) {
+Button b = new Button(this); b.setText(s);
+b.setTextColor(cAccent); b.setTextSize(14);
+b.setBackground(rounded(cCard, cBorder, 12));
+b.setAllCaps(false);
+LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1);
+lp.setMargins(dp(3), dp(8), dp(3), dp(2));
+b.setLayoutParams(lp);
+row.addView(b); return b;
+}
+Switch switchRow(LinearLayout r, String title, String desc) {
+LinearLayout row = new LinearLayout(this);
+row.setOrientation(LinearLayout.HORIZONTAL);
+row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+LinearLayout texts = new LinearLayout(this);
+texts.setOrientation(LinearLayout.VERTICAL);
+TextView t = new TextView(this);
+t.setText(title); t.setTextSize(15); t.setTypeface(Typeface.DEFAULT_BOLD); t.setTextColor(cText);
+texts.addView(t);
+TextView d = new TextView(this);
+d.setText(desc); d.setTextSize(12); d.setTextColor(cSub);
+texts.addView(d);
+row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+Switch sw = new Switch(this);
+row.addView(sw);
+LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+lp.topMargin = dp(8); lp.bottomMargin = dp(8);
+row.setLayoutParams(lp);
+r.addView(row);
+return sw;
+}
 EditText input(LinearLayout r, String hint) {
 EditText t = new EditText(this); t.setHint(hint);
 t.setInputType(InputType.TYPE_CLASS_NUMBER);
+t.setTextSize(16); t.setTextColor(cText); t.setHintTextColor(cSub);
+t.setBackground(rounded(darkMode ? Color.rgb(0x12,0x17,0x1e) : Color.rgb(0xf7,0xf9,0xfb), cBorder, 12));
+t.setPadding(dp(14), dp(10), dp(14), dp(10));
 r.addView(t); return t;
 }
 void ui(Runnable r) { handler.post(r);}
@@ -266,14 +427,33 @@ String now() { return timeFmt.format(new Date());}
 
 /** 受信ログ（デコード済み）へ追記。新しいものを上に表示。 */
 void appendLog(String s) {
-String line = "[" + now() + "] " + s;
-logBuffer.insert(0, line + "\n");
+String line = "[" + stamp() + "] " + s;
+logBuffer.insert(0, line + "\n\n");
+LogStore.append(this, LogStore.RECEPTION, line);
 ui(() -> logView.setText(logBuffer.toString()));
+}
+String stamp() {
+return new SimpleDateFormat("MM/dd HH:mm:ss", Locale.JAPAN).format(new Date());
+}
+/** アプリ内に保持したログを起動時に読み戻す。 */
+void loadStoredLogs() {
+String rec = LogStore.readNewestFirst(this, LogStore.RECEPTION);
+if (!rec.isEmpty()) { logBuffer.append(rec); logView.setText(rec); }
+String dbg = LogStore.read(this, LogStore.DEBUG);
+if (!dbg.isEmpty()) { rawBuffer.append(dbg); rawView.setText(dbg); }
+}
+void shareText(String subject, String body) {
+Intent intent = new Intent(Intent.ACTION_SEND);
+intent.setType("text/plain");
+intent.putExtra(Intent.EXTRA_SUBJECT, "T1000-E L1S " + subject);
+intent.putExtra(Intent.EXTRA_TEXT, body);
+startActivity(Intent.createChooser(intent, subject + "を共有"));
 }
 /** Rawログへ追記・記録（Debug時のみ表示）。 */
 void appendRaw(String s) {
-String line = "[" + now() + "] " + s;
+String line = "[" + stamp() + "] " + s;
 rawBuffer.append(line).append("\n");
+LogStore.append(this, LogStore.DEBUG, line);
 if (debugCheck!= null && debugCheck.isChecked()) {
 ui(() -> rawView.setText(rawBuffer.toString()));
 }
@@ -734,9 +914,28 @@ activeButton.setEnabled(false);
 satelliteView.setText("1分枠で受信しています…\n"
 + "衛星PRN・MT43/MT44受信数はL1SSTAT受信時に更新されます。");
 });
+ui(() -> {
+activeProgress.setVisibility(View.VISIBLE);
+activeProgress.setProgress(60);
+activeRemainView.setText("受信中… 残り約60秒");
+});
+Runnable[] ticker = new Runnable[1];
+ticker[0] = () -> {
+long remain = Math.max(0, (activeUntilMs - System.currentTimeMillis()) / 1000);
+ui(() -> {
+activeProgress.setProgress((int) remain);
+activeRemainView.setText(remain > 0 ? "受信中… 残り約" + remain + "秒" : "");
+});
+if (remain > 0 && activeReceiving) handler.postDelayed(ticker[0], 1000);
+};
+handler.postDelayed(ticker[0], 1000);
 handler.postDelayed(() -> {
 activeReceiving = false;
-ui(() -> activeButton.setEnabled(true));
+ui(() -> {
+activeButton.setEnabled(true);
+activeProgress.setVisibility(View.GONE);
+activeRemainView.setText("");
+});
 appendLog("能動的受信（1分枠）が終了しました。");
 }, 60_000);
 }
