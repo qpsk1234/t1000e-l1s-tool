@@ -190,7 +190,7 @@ save.setOnClickListener(v -> saveL1s(false));
 
 // --- 受信状態 ---
 section(root, "受信状態・衛星情報");
-satelliteView = text(root, "まだ受信状態を取得していません。接続後、ノードからのL1SSTAT（約10分ごと）か、"
+satelliteView = text(root, "まだ受信状態を取得していません。接続後、ノードからのL1SSTAT（デバッグログ経由、約1分ごと）か、"
 + "下の能動的受信で確認できます。");
 activeButton = button(root, "能動的受信を開始する（1分枠）");
 note(root, "ボタンを押すと、設定周期にかかわらず今すぐ1分間の受信を開始します。"
@@ -437,7 +437,11 @@ if (drainPending) { drainPending = false; drainFromRadio(); }
 }
 @Override public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c) {
 if (FROM_NUM.equals(c.getUuid())) drainFromRadio();
-else if (LOG_RADIO.equals(c.getUuid())) appendRaw("[debug] " + parseLogRecord(c.getValue()));
+else if (LOG_RADIO.equals(c.getUuid())) {
+String line = parseLogRecord(c.getValue());
+appendRaw("[debug] " + line);
+if (line.contains("L1SSTAT")) updateSatelliteView(line);
+}
 }
 };
 
