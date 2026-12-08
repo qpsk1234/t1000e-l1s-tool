@@ -74,11 +74,14 @@ object L1sDecoder {
 
     private fun Map<Int, String>.at(code: Int): String = this[code] ?: "不明（コード$code）"
 
+    // MT43 times are UTC; convert to JST (+9h, with day rollover).
     private fun dayHourMinute(b: Bits, offset: Int): String {
         val d = b.field(offset, 5)
         val h = b.field(offset + 5, 5)
         val m = b.field(offset + 10, 6)
-        return if (d in 1..31 && h in 0..23 && m in 0..59) "${d}日${h}時${m}分" else "不明"
+        if (!(d in 1..31 && h in 0..23 && m in 0..59)) return "不明"
+        val jst = h + 9
+        return "${d + jst / 24}日${jst % 24}時${m}分"
     }
 
     private fun notifications(b: Bits, offset: Int): List<String> {
@@ -128,7 +131,8 @@ object L1sDecoder {
         val sb = StringBuilder()
         sb.append("災危通報（${disasterCategory.at(dc)}）（${informationType.at(infoType)}）")
         sb.append("［${reportClassification.at(rc)}］\n")
-        sb.append("発表時刻：${month}月${day}日${hour}時${minute}分\n")
+        val jstHour = hour + 9
+        sb.append("発表時刻：${month}月${day + jstHour / 24}日${jstHour % 24}時${minute}分\n")
         when (dc) {
             1 -> { // 緊急地震速報
                 val lgll = b.field(47, 3)
