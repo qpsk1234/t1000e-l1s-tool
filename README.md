@@ -1,5 +1,7 @@
 # T1000-E L1S設定アプリ
 
+
+対応Firmware：[qpsk1234/firmware（l1s-t1000eブランチ）](https://github.com/qpsk1234/firmware/tree/l1s-t1000e) — SenseCAP T1000-E用QZSSみちびきL1S対応Fork。本アプリはそのL1S設定用です。
 SenseCAP T1000-E用カスタムMeshtasticファームウェア（QZSSみちびきL1S災危通報受信）の
 設定と受信確認を行うAndroid専用アプリです。
 
@@ -83,7 +85,7 @@ T1000-E 本体に保存されるので、アプリを閉じても残ります。
 「能動的受信」タイルの「能動的受信を開始（1分枠）」を押すと、
 設定周期にかかわらず 1 分間だけ即時受信します。空が見える場所で
 試してください。受信状態は「受信状態・衛星情報」タイルに
-（デバッグログ経由の L1SSTAT、約 1 分ごと）表示され、受信した
+（デバッグログ経由の L1SSTAT。GPSスレッドが動いている間／受信枠の中では約1分ごと）表示され、受信した
 災危通報は「受信ログ」タイルに日本語で残ります。
 
 <img src="docs/screenshots/04-log.jpg" width="360" alt="能動的受信・衛星情報・受信ログ・デバッグのタイル">
@@ -115,7 +117,7 @@ L1S設定は `PositionConfig.gps_attempt_time` にマジック値 `0x4C53xxxx` �
 ファームウェアは受信した災危通報を日本語に展開し、指定チャネルへ投稿します
 （長文は分割送信）。
 受信状態 `L1SSTAT run=.. cont=.. usb=.. batt=.. prn=.. mt43=.. mt44=.. ago=..` は
-チャネルへ投稿せず、デバッグログ（LogRadio）へ約1分ごとに出力します
+チャネルへ投稿せず、デバッグログ（LogRadio）へ出力します（GPSスレッドが動いている間／受信枠の中では約1分ごと。間欠受信で寝ている間は出力されません）
 （ファームウェアv10以降）。本アプリはデバッグログ中のL1SSTATを読んで
 衛星情報を更新します。発表・発生時刻はUTCからJSTへ変換して表示します。
 
@@ -143,7 +145,7 @@ L1S設定は `PositionConfig.gps_attempt_time` にマジック値 `0x4C53xxxx` �
   フォークに実装したL1Sデコーダ（MT43/MT44日本語展開、コード表はazarashiの定義から生成）を
   移植したものです。フィールドオフセットはIS-QZSS-DCR / azarashi準拠です。
 - MeshtasticのBLEサービス・protobuf定義はMeshtasticプロジェクトの仕様に基づきます。
-- 本アプリはGPL-3.0で公開予定です（LICENSEファイルは公開時に追加）。
+- 本アプリはGPL-3.0です（[LICENSE](LICENSE)）。
 
 ## 接続まわりの注意
 
