@@ -9,8 +9,8 @@ android {
         applicationId 'net.qpsk.t1000el1s'
         minSdk 26
         targetSdk 34
-        versionCode 4
-        versionName '2.0'
+        versionCode 8
+        versionName '2.4'
     }
     buildTypes { debug { } }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }

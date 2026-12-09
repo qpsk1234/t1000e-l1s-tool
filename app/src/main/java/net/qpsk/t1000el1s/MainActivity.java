@@ -2,6 +2,7 @@ package net.qpsk.t1000el1s;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
@@ -27,6 +28,8 @@ import android.text.InputType;
 import android.view.View;
 import android.widget.Button;
 import android.widget.ProgressBar;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.Switch;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -63,11 +66,15 @@ import java.util.UUID;
 *
 * L1S設定はPositionConfig.gps_attempt_timeにマジック値 0x4C53xxxx
 * として埋め込む（カスタムファームとの取り決め）。低16bit:
-* bit0-7 1回の受信時間（分）
+* bit0-6 1回の受信時間（分、1〜120）
 * bit8 USB給電中は常時受信
-* bit9-12 投稿先チャネル番号
+* bit9-11 投稿先チャネル番号（0〜7）
 * bit13 Debug有効（Raw表示・重複排除無効化をファームへ通知）
-* bit14 能動的受信トリガ（1分枠の即時受信開始）
+* bit14 能動的受信トリガ（即時受信開始）
+* bit7+bit12 能動的受信の時間コード（bit7=下位、bit12=上位：
+*   0=1分、1=3分、2=5分、3=10分。トリガ送信時のみ立て、
+*   ファームが消費して消す。旧ファーム／旧アプリでは常に1分枠）
+* bit15 重複排除キャッシュのリセットトリガ（同上、消費後に消える）
 */
 public class MainActivity extends Activity {
 static final UUID SERVICE = UUID.fromString("6ba1b218-15a8-461f-9fa8-5dcae273eafd");
@@ -82,6 +89,10 @@ static final long MAGIC = 0x4c53L;
 static final int BIT_USB_CONT = 1 << 8;
 static final int BIT_DEBUG = 1 << 13;
 static final int BIT_ACTIVE_TRIGGER = 1 << 14;
+static final int BIT_DUR_LO = 1 << 7;
+static final int BIT_DUR_HI = 1 << 12;
+static final int BIT_DEDUP_RESET = 1 << 15;
+static final int[] ACTIVE_MINUTES = {1, 3, 5, 10};
 
 // ---- UI ----
 TextView statusView; // 接続状態
@@ -97,7 +108,8 @@ EditText minutesIn; // L1S監視間隔: 1回の受信時間（分）
 EditText intervalIn; // GPS監視間隔（秒）
 EditText channelIn; // 投稿先チャネル番号
 EditText channelNameIn; // 新規チャネル名
-Button activeButton; // 能動的受信（1分枠）
+Button activeButton; // 能動的受信
+RadioGroup activeDurGroup; // 能動的受信の時間選択
 TextView activeRemainView;
 ProgressBar activeProgress;
 boolean darkMode;
@@ -256,15 +268,30 @@ Button save = primaryButton(ch, "L1S設定をノードへ保存");
 save.setOnClickListener(v -> saveL1s(false));
 
 // --- 能動的受信タイル ---
-LinearLayout active = tile(root, "▶", "能動的受信", "今すぐ1分間だけ受信して状態を確認");
-activeButton = primaryButton(active, "能動的受信を開始（1分枠）");
+LinearLayout active = tile(root, "▶", "能動的受信", "今すぐ指定時間だけ受信して状態を確認");
+label(active, "受信時間");
+activeDurGroup = new RadioGroup(this);
+activeDurGroup.setOrientation(LinearLayout.HORIZONTAL);
+for (int i = 0; i < ACTIVE_MINUTES.length; i++) {
+RadioButton rb = new RadioButton(this);
+rb.setText(ACTIVE_MINUTES[i] + "分");
+rb.setTextColor(cText); rb.setTextSize(15);
+rb.setId(i);
+activeDurGroup.addView(rb, new LinearLayout.LayoutParams(0, -2, 1));
+}
+activeDurGroup.check(0);
+active.addView(activeDurGroup);
+activeButton = primaryButton(active, "能動的受信を開始");
 activeRemainView = text(active, "");
 activeProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
 activeProgress.setMax(60); activeProgress.setProgress(0);
 activeProgress.setVisibility(View.GONE);
 active.addView(activeProgress);
-note(active, "設定周期にかかわらず即時受信します。空が見える場所で試してください。");
+note(active, "設定周期にかかわらず即時受信します。空が見える場所で試してください。診断（L1SSTAT）は1分枠では終了時に1回、それより長い枠では毎分、アプリにだけ届きます（チャネル投稿はしません）。");
 activeButton.setOnClickListener(v -> startActiveReception());
+Button dedupReset = secondaryButton(active, "重複排除キャッシュをリセット");
+note(active, "ノード側で覚えている受信済み災危通報（最大64件）を消し、同じ内容でも再び投稿されるようにします。");
+dedupReset.setOnClickListener(v -> confirmDedupReset());
 
 // --- 衛星情報タイル ---
 LinearLayout sat = tile(root, "✦", "受信状態・衛星情報", "L1SSTAT（デバッグログ経由、約1分ごと）");
@@ -316,7 +343,7 @@ debugCheck.setOnCheckedChangeListener((v, on) ->
 rawSection.setVisibility(on ? View.VISIBLE : View.GONE));
 
 TextView footer = new TextView(this);
-footer.setText("T1000-E L1S設定 v2.0　通常のMeshtastic利用は公式アプリで");
+footer.setText("T1000-E L1S設定 v2.4　通常のMeshtastic利用は公式アプリで");
 footer.setTextSize(11); footer.setTextColor(cSub);
 footer.setGravity(android.view.Gravity.CENTER);
 footer.setPadding(0, dp(14), 0, 0);
@@ -616,7 +643,7 @@ if (FROM_RADIO.equals(c.getUuid())) onFromRadioValue(c.getValue());
 if (drainPending) { drainPending = false; drainFromRadio(); }
 }
 @Override public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c) {
-if (FROM_NUM.equals(c.getUuid())) drainFromRadio();
+if (FROM_NUM.equals(c.getUuid())) { appendRaw("[rx] FromNum通知"); drainFromRadio(); }
 else if (LOG_RADIO.equals(c.getUuid())) {
 String line = parseLogRecord(c.getValue());
 appendRaw("[debug] " + line);
@@ -629,8 +656,15 @@ void requestConfig() {
 if (wantConfigSent) return;
 wantConfigSent = true;
 appendRaw("[ble] 設定ダンプを要求");
+appendRaw("[tx] ToRadio.want_config_id=12345");
 writeToRadio(varintField(3, 12345)); // ToRadio.want_config_id
 for (int i = 1; i <= 60; i++) handler.postDelayed(MainActivity.this::drainFromRadio, i * 500L);
+// 設定ダンプ後も2秒ごとにFromRadioを読み続ける。FromNum通知だけに
+// 頼ると、通知取りこぼしでL1SSTAT等の診断が表示されなかった。
+Runnable[] poller = new Runnable[1];
+poller[0] = () -> { if (connected) { drainFromRadio();
+handler.postDelayed(poller[0], 2000); } };
+handler.postDelayed(poller[0], 31000);
 }
 void enableNotify(BluetoothGatt g, UUID uuid) {
 BluetoothGattService svc = g.getService(SERVICE);
@@ -647,7 +681,15 @@ g.writeDescriptor(d);
 
 synchronized void drainFromRadio() {
 if (gatt == null || fromRadio == null) return;
-try { gatt.readCharacteristic(fromRadio);} catch (Exception ignored) {}
+// GATT操作は同時1つまで。busy中は保留し、完了コールバックで再開する。
+// 以前はbusy中のreadが黙って失敗し、FromNum通知を取りこぼすと
+// 設定ダンプ後のパケット（L1SSTAT診断等）が一切表示されなかった。
+if (gattBusy) { drainPending = true; return; }
+gattBusy = true;
+boolean ok = false;
+try { ok = gatt.readCharacteristic(fromRadio); } catch (Exception ignored) {}
+if (!ok) { gattBusy = false; drainPending = true;
+handler.postDelayed(this::drainFromRadio, 300); }
 }
 void onFromRadioValue(byte[] v) {
 if (v == null || v.length == 0) return;
@@ -655,11 +697,15 @@ handleFromRadio(v);
 handler.postDelayed(this::drainFromRadio, 30);
 }
 void writeToRadio(byte[] v) {
-if (gatt == null || toRadio == null) { toast("ノードに接続されていません"); return;}
+if (gatt == null || toRadio == null) { toast("ノードに接続されていません");
+appendRaw("[tx] ToRadio書き込み失敗: 未接続 len=" + v.length); return;}
+if (gattBusy) { handler.postDelayed(() -> writeToRadio(v), 200); return; }
 toRadio.setValue(v);
 toRadio.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
 gattBusy = true;
-if (!gatt.writeCharacteristic(toRadio)) {
+boolean ok = gatt.writeCharacteristic(toRadio);
+appendRaw("[tx] ToRadio len=" + v.length + " writeCharacteristic=" + ok);
+if (!ok) {
 gattBusy = false;
 handler.postDelayed(() -> writeToRadio(v), 300);
 }
@@ -673,6 +719,13 @@ return o.toByteArray();
 }
 static byte[] varintField(int field, long v) { return concat(varint(field << 3), varint(v));}
 static byte[] bytesField(int field, byte[] v) { return concat(varint((field << 3) | 2), varint(v.length), v);}
+// MeshPacket.from/to/id are fixed32 (wire type 5), not varint. Encoding "to"
+// as varint made nanopb drop it, so admin packets arrived with to=0 and
+// were never delivered locally to AdminModule on the develop firmware.
+static byte[] fixed32Field(int field, long v) {
+return concat(varint((field << 3) | 5),
+new byte[]{(byte) v, (byte) (v >> 8), (byte) (v >> 16), (byte) (v >> 24)});
+}
 static byte[] concat(byte[]... parts) {
 ByteArrayOutputStream o = new ByteArrayOutputStream();
 for (byte[] p: parts) o.write(p, 0, p.length);
@@ -703,11 +756,16 @@ long tag = r.varint(); int field = (int) (tag >> 3); int wire = (int) (tag & 7);
 if (wire!= 2) { r.skip(wire); continue;}
 byte[] payload = r.bytes();
 switch (field) {
-case 2: handlePacket(payload); break; // packet
-case 3: handleMyInfo(payload); break; // my_info
-case 5: handleConfig(payload); break; // config
-case 10: handleChannel(payload); break; // channel
-default: break;
+case 2: appendRaw("[rx] FromRadio packet len=" + payload.length);
+handlePacket(payload); break; // packet
+case 3: appendRaw("[rx] FromRadio my_info len=" + payload.length);
+handleMyInfo(payload); break; // my_info
+case 5: appendRaw("[rx] FromRadio config len=" + payload.length);
+handleConfig(payload); break; // config
+case 10: appendRaw("[rx] FromRadio channel len=" + payload.length);
+handleChannel(payload); break; // channel
+default: appendRaw("[rx] FromRadio field=" + field + " len=" + payload.length);
+break;
 }
 }
 }
@@ -742,9 +800,9 @@ boolean active = (a >> 16) == MAGIC;
 enableCheck.setChecked(active);
 usbCheck.setChecked((a & BIT_USB_CONT)!= 0);
 debugCheck.setChecked((a & BIT_DEBUG)!= 0);
-minutesIn.setText(String.valueOf(a & 0xff));
+minutesIn.setText(String.valueOf(a & 0x7f));
 intervalIn.setText(String.valueOf(iv));
-channelIn.setText(String.valueOf((a >> 9) & 0xf));
+channelIn.setText(String.valueOf((a >> 9) & 0x7));
 });
 appendRaw("[config] gps_attempt_time=0x" + Long.toHexString(a) + " gps_update_interval=" + iv + "s");
 }
@@ -777,12 +835,15 @@ void handlePacket(byte[] v) {
 long from = 0; int channel = 0; byte[] decoded = null;
 Reader r = new Reader(v);
 while (r.has()) { long tag = r.varint(); int f = (int) (tag >> 3); int w = (int) (tag & 7);
-if (f == 1 && w == 0) from = r.varint();
+if (f == 1 && w == 5) { from = (r.b[r.pos] & 0xffL) | ((r.b[r.pos + 1] & 0xffL) << 8)
+| ((r.b[r.pos + 2] & 0xffL) << 16) | ((r.b[r.pos + 3] & 0xffL) << 24); r.pos += 4; }
+else if (f == 1 && w == 0) from = r.varint();
 else if (f == 3 && w == 0) channel = (int) r.varint();
 else if (f == 4 && w == 2) decoded = r.bytes();
 else r.skip(w);
 }
-if (decoded == null) return;
+if (decoded == null) { appendRaw("[rx] packet from=!" + Long.toHexString(from)
++ " ch=" + channel + " decodedなし（暗号化等）"); return; }
 long portnum = 0; byte[] payload = null;
 Reader d = new Reader(decoded);
 while (d.has()) { long tag = d.varint(); int f = (int) (tag >> 3); int w = (int) (tag & 7);
@@ -790,13 +851,17 @@ if (f == 1 && w == 0) portnum = d.varint();
 else if (f == 2 && w == 2) payload = d.bytes();
 else d.skip(w);
 }
-if (portnum!= 1 || payload == null) return; // TEXT_MESSAGE_APP のみ
+if (portnum!= 1 || payload == null) {
+appendRaw("[rx] packet from=!" + Long.toHexString(from) + " ch=" + channel
++ " portnum=" + portnum + " len=" + (payload == null ? 0 : payload.length));
+return; } // TEXT_MESSAGE_APP のみ表示
 String text = new String(payload, StandardCharsets.UTF_8);
 appendRaw("[ch" + channel + "!" + Long.toHexString(from) + "] " + text);
 
 boolean debug = debugCheck.isChecked();
 if (text.contains("L1SSTAT")) {
 updateSatelliteView(text);
+appendLog(text); // 受信ログにも残す（衛星情報欄だけだと見落とす）
 return;
 }
 // 非Debug時は同一ペイロードの再送表示を省略する
@@ -829,6 +894,8 @@ if (activeReceiving) {
 long remain = Math.max(0, (activeUntilMs - System.currentTimeMillis()) / 1000);
 sb.append("残り約").append(remain).append("秒\n");
 }
+if (kv.containsKey("remain") && !"0".equals(kv.get("remain")))
+sb.append("能動的受信の残り：約").append(kv.get("remain")).append("秒\n");
 sb.append("状態：").append(yn).append(" / ").append(cont).append(" / ").append(usb).append("\n");
 sb.append("衛星PRN：").append(kv.getOrDefault("prn", "-"))
 .append("　MT43受信数：").append(kv.getOrDefault("mt43", "-"))
@@ -861,8 +928,19 @@ return msg!= null? msg: new String(v, StandardCharsets.UTF_8);
 
 // ================= 設定送信 =================
 void sendAdmin(byte[] adminMessage) {
+// 送信AdminMessageの種類をログに残す（先頭フィールド番号で判定）
+try { Reader ar = new Reader(adminMessage); long atag = ar.varint();
+int afield = (int) (atag >> 3);
+String kind = afield == 34 ? "set_config" : afield == 33 ? "set_channel"
+: "field" + afield;
+appendRaw("[tx] AdminMessage " + kind + " len=" + adminMessage.length
++ " to=!" + Long.toHexString(myNode));
+} catch (Exception ignored) {}
 byte[] data = concat(varintField(1, 6), bytesField(2, adminMessage)); // ADMIN_APP=6
-byte[] packet = concat(varintField(2, myNode), bytesField(4, data));
+// MeshPacket.to/id are fixed32. Give every admin packet a fresh id like
+// official clients do (id=0 packets get no queue-status tracking).
+byte[] packet = concat(fixed32Field(2, myNode), bytesField(4, data),
+fixed32Field(6, (System.nanoTime() & 0x7fffffffL) | 1));
 writeToRadio(bytesField(1, packet)); // ToRadio.packet
 }
 
@@ -885,39 +963,78 @@ long buildAttempt(boolean activeTrigger) {
 long minutes = parseLong(minutesIn, 5);
 long channel = parseLong(channelIn, 1);
 if (!enableCheck.isChecked() &&!activeTrigger) return 0;
-long a = (MAGIC << 16) | ((channel & 0xf) << 9) | (minutes & 0xff);
+long a = (MAGIC << 16) | ((channel & 0x7) << 9) | (minutes & 0x7f);
 if (usbCheck.isChecked()) a |= BIT_USB_CONT;
 if (debugCheck.isChecked()) a |= BIT_DEBUG;
-if (activeTrigger) a |= BIT_ACTIVE_TRIGGER;
+if (activeTrigger) {
+a |= BIT_ACTIVE_TRIGGER;
+int code = activeDurationCode();
+if ((code & 1) != 0) a |= BIT_DUR_LO;
+if ((code & 2) != 0) a |= BIT_DUR_HI;
+}
 return a;
+}
+
+int activeDurationCode() {
+int id = activeDurGroup != null ? activeDurGroup.getCheckedRadioButtonId() : 0;
+return id >= 0 && id < ACTIVE_MINUTES.length ? id : 0;
+}
+int activeDurationMinutes() { return ACTIVE_MINUTES[activeDurationCode()]; }
+
+void sendAttempt(long attempt, long interval, String toastMsg) {
+byte[] config = bytesField(2, rebuildPosition(attempt, interval)); // Config.position
+sendAdmin(bytesField(34, config)); // AdminMessage.set_config
+appendRaw("[admin] L1S設定を送信 attempt=0x" + Long.toHexString(attempt) + " interval=" + interval + "s"
++ " ch=" + ((attempt >> 9) & 0x7) + " min=" + (attempt & 0x7f)
++ " usb=" + ((attempt & BIT_USB_CONT) != 0) + " dbg=" + ((attempt & BIT_DEBUG) != 0)
++ " act=" + ((attempt & BIT_ACTIVE_TRIGGER) != 0)
++ ((attempt & BIT_ACTIVE_TRIGGER) != 0 ? " dur=" + activeDurationMinutes() + "min" : "")
++ ((attempt & BIT_DEDUP_RESET) != 0 ? " dedupReset=true" : ""));
+toast(toastMsg);
 }
 
 void saveL1s(boolean activeTrigger) {
 if (!connected) { toast("先にノードへ接続してください"); return;}
 long interval = parseLong(intervalIn, 300);
-long attempt = buildAttempt(activeTrigger);
-byte[] config = bytesField(2, rebuildPosition(attempt, interval)); // Config.position
-sendAdmin(bytesField(34, config)); // AdminMessage.set_config
-appendRaw("[admin] L1S設定を送信 attempt=0x" + Long.toHexString(attempt) + " interval=" + interval + "s");
-toast(activeTrigger? "能動的受信を開始しました（1分枠）": "L1S設定を送信しました");
+sendAttempt(buildAttempt(activeTrigger), interval,
+activeTrigger ? "能動的受信を開始しました（" + activeDurationMinutes() + "分枠）" : "L1S設定を送信しました");
 }
 
-/** 能動的受信：bit14を立てて送信し、1分枠の受信状態を表示する。 */
+/** 重複排除キャッシュのリセット：誤操作防止に確認してからbit15を送る。 */
+void confirmDedupReset() {
+if (!connected) { toast("先にノードへ接続してください"); return;}
+new AlertDialog.Builder(this)
+.setTitle("重複排除キャッシュをリセット")
+.setMessage("ノード側で覚えている受信済み災危通報（最大64件）を消します。同じ内容の警報でも再び投稿されるようになります。よろしいですか？")
+.setPositiveButton("リセットする", (d, w) -> {
+long attempt = (buildAttempt(true)
+& ~(long) (BIT_ACTIVE_TRIGGER | BIT_DUR_LO | BIT_DUR_HI)) | BIT_DEDUP_RESET;
+sendAttempt(attempt, parseLong(intervalIn, 300), "重複排除キャッシュのリセットを送信しました");
+})
+.setNegativeButton("キャンセル", null)
+.show();
+}
+
+/** 能動的受信：bit14と時間コードを立てて送信し、枠の受信状態を表示する。 */
 void startActiveReception() {
 if (!connected) { toast("先にノードへ接続してください"); return;}
 if (!enableCheck.isChecked()) enableCheck.setChecked(true);
+final int durMin = activeDurationMinutes();
+final int durSec = durMin * 60;
 saveL1s(true);
 activeReceiving = true;
-activeUntilMs = System.currentTimeMillis() + 60_000;
+activeUntilMs = System.currentTimeMillis() + durSec * 1000L;
 ui(() -> {
 activeButton.setEnabled(false);
-satelliteView.setText("1分枠で受信しています…\n"
-+ "衛星PRN・MT43/MT44受信数はL1SSTAT受信時に更新されます。");
+satelliteView.setText(durMin + "分枠で受信しています…\n"
++ "衛星PRN・MT43/MT44受信数はL1SSTAT受信時（"
++ (durMin <= 1 ? "終了時" : "毎分") + "）に更新されます。");
 });
 ui(() -> {
+activeProgress.setMax(durSec);
 activeProgress.setVisibility(View.VISIBLE);
-activeProgress.setProgress(60);
-activeRemainView.setText("受信中… 残り約60秒");
+activeProgress.setProgress(durSec);
+activeRemainView.setText("受信中… 残り約" + durSec + "秒");
 });
 Runnable[] ticker = new Runnable[1];
 ticker[0] = () -> {
@@ -936,8 +1053,8 @@ activeButton.setEnabled(true);
 activeProgress.setVisibility(View.GONE);
 activeRemainView.setText("");
 });
-appendLog("能動的受信（1分枠）が終了しました。");
-}, 60_000);
+appendLog("能動的受信（" + durMin + "分枠）が終了しました。");
+}, durSec * 1000L);
 }
 
 void createChannel() {
