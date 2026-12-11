@@ -3,13 +3,18 @@
 
 対応Firmware：[qpsk1234/firmware（l1s-developブランチ）](https://github.com/qpsk1234/firmware/tree/l1s-develop) — SenseCAP T1000-E用QZSSみちびきL1S対応Fork。本アプリはそのL1S設定用です。
 
-**対応する版の組み合わせ：設定アプリ v2.4（[T1000eL1sTool-v2.4.apk](T1000eL1sTool-v2.4.apk)）＋ Firmware l1s-develop（[T1000-E-Mesh-L1S-l1s-develop-20261209.uf2](https://github.com/qpsk1234/firmware/blob/l1s-develop/docs/T1000-E-Mesh-L1S-l1s-develop-20261209.uf2)）。**
+**対応する版の組み合わせ：設定アプリ v2.4（[T1000eL1sTool-v2.4.apk](T1000eL1sTool-v2.4.apk)）＋ Firmware l1s-develop（[T1000-E-Mesh-L1S-l1s-develop-20261212.uf2](https://github.com/qpsk1234/firmware/blob/l1s-develop/docs/T1000-E-Mesh-L1S-l1s-develop-20261212.uf2)）。**
 能動的受信の時間指定（1/3/5/10分）と重複排除リセットは、この組み合わせで使えます（新アプリ＋旧ファームでは3分以上を選ぶと解釈がずれるため、両方更新してください）。
 SenseCAP T1000-E用カスタムMeshtasticファームウェア（QZSSみちびきL1S災危通報受信）の
 設定と受信確認を行うAndroid専用アプリです。
 
 通常のMeshtastic利用は公式アプリで行い、本アプリはL1S設定・受信状態確認・
-デバッグ記録に絞る運用を想定しています。
+デバッグ記録に絞る運用を想定しています。なお、設定だけなら公式アプリから
+`l1s-cmd` チャネルへのテキストコマンド（`!help`、`!l1s ?`、`!l1s on` 等、
+既定は日本語、`!l1s lang en` で英語）でも行えます。解析結果と仕様の
+まとめは Firmware リポジトリの
+[docs/L1S-SPEC.md](https://github.com/qpsk1234/firmware/blob/l1s-develop/docs/L1S-SPEC.md)
+を参照してください。
 
 ![アプリ・Firmware・保存領域の関係](architecture-l1s.jpg)
 
@@ -77,6 +82,9 @@ GPS 監視間隔（GPS 更新間隔・秒）を入力します。長くするほ
 番号（1〜7）を指定します。通常の会話チャネルを汚さないよう、
 L1S 専用チャネルがおすすめです。新しいチャネルを作る場合は、
 チャネル名を入力して「チャネルを作成して投稿先にする」を押してください。
+投稿先を指定しない（0）場合は LoRa へ投稿されず、手元表示は
+`l1s-cmd` チャネルのみです（チャネル0には表示・投稿されません。
+`l1s-cmd` がない場合はチャット表示なしで、画面起床・通知のみです）。
 
 <img src="docs/screenshots/03-channel.jpg" width="360" alt="投稿先チャネルと能動的受信のタイル">
 
