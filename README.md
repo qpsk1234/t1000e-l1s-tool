@@ -172,3 +172,10 @@ bit7/bit12/bit15はトリガ送信時のみ立て、ファームウェアが消�
   「BLE接続を切断する」ボタンでスマホ側の接続状態を解放してください。
 - 予期せず切断された場合は自動で再接続を試みます（最大10回）。
 - 公式アプリへ切り替えるときは、明示的に切断してから公式アプリを起動してください。
+
+## 支援 / Support
+
+気に入ったら、開発費用の足しにお布施いただけるとうれしいです：[OFUSEで応援する](https://ofuse.me/91cfb3e9)
+
+If you find this useful, a small donation toward development costs via [OFUSE](https://ofuse.me/91cfb3e9) would be appreciated.
+
